@@ -35,6 +35,7 @@ export async function GET(
       total: features.length,
       iteration: detail.iteration,
       teamCapacity: detail.teamCapacity,
+      workflowStatuses: detail.workflowStatuses,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to fetch features";

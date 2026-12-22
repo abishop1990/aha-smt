@@ -4,6 +4,8 @@ export interface AhaWorkflowStatus {
   color: string;
   position: number;
   complete: boolean;
+  /** Aha's meaning for the status: NOT_STARTED, IN_PROGRESS, DONE, SHIPPED, WONT_DO, ALREADY_EXISTS. */
+  internal_meaning?: string | null;
 }
 
 export interface AhaUser {
@@ -21,6 +23,8 @@ export interface AhaFeature {
   work_units?: number | null;
   original_estimate?: number | null;
   workflow_status?: AhaWorkflowStatus;
+  /** Status on the team's workflow, which the sprint board uses. */
+  team_workflow_status?: AhaWorkflowStatus;
   workflow_kind?: { id: string; name: string };
   assigned_to_user?: AhaUser | null;
   tags?: string[];

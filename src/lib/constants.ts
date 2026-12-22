@@ -27,6 +27,7 @@ export const NAV_ITEMS = [
   { href: "/backlog", label: "Backlog", icon: "ListTodo" },
   { href: "/estimate", label: "Estimate", icon: "Calculator" },
   { href: "/sprint", label: "Sprint", icon: "Zap" },
+  { href: "/board", label: "Board", icon: "Columns3" },
   { href: "/standup", label: "Standup", icon: "Users" },
   { href: "/metrics", label: "Metrics", icon: "BarChart3" },
   { href: "/roadmap", label: "Roadmap", icon: "Map" },
