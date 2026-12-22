@@ -1,13 +1,20 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import type { AhaFeature, AhaIteration, IterationMemberCapacity } from "@/lib/aha-types";
+import type {
+  AhaFeature,
+  AhaIteration,
+  AhaWorkflowStatus,
+  IterationMemberCapacity,
+} from "@/lib/aha-types";
 
-interface IterationFeaturesResponse {
+export interface IterationFeaturesResponse {
   features: AhaFeature[];
   total: number;
   iteration: AhaIteration;
   teamCapacity: IterationMemberCapacity[];
+  /** The team workflow's statuses in board order. */
+  workflowStatuses: AhaWorkflowStatus[];
 }
 
 export function useIterationFeatures(

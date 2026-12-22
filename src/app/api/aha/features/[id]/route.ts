@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getFeature, updateFeatureScore, updateFeatureWorkUnits, updateFeatureEstimate } from "@/lib/aha-client";
+import { z } from "zod";
+import {
+  getFeature,
+  updateFeature,
+  updateFeatureScore,
+  updateFeatureWorkUnits,
+  updateFeatureEstimate,
+} from "@/lib/aha-client";
 
 export async function GET(
   _request: NextRequest,
@@ -41,5 +48,38 @@ export async function PUT(
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to update feature";
     return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+const featureChangesSchema = z
+  .object({
+    name: z.string().trim().min(1).max(255).optional(),
+    description: z.string().max(200_000).optional(),
+    teamWorkflowStatusId: z.string().min(1).optional(),
+    assignedToUserId: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine((c) => Object.keys(c).length > 0, { message: "No changes given" });
+
+/**
+ * PATCH /api/aha/features/:id
+ * Edits title, description, team status or assignee in one Aha request; returns the feature as
+ * the sprint query shapes it.
+ */
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  const parsed = featureChangesSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid changes" }, { status: 400 });
+  }
+
+  try {
+    return NextResponse.json(await updateFeature(id, parsed.data));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to update feature";
+    return NextResponse.json({ error: message }, { status: 502 });
   }
 }

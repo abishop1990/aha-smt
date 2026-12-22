@@ -9,6 +9,7 @@ import type {
   AhaTeam,
   AhaUser,
   AhaEpic,
+  AhaWorkflowStatus,
   IterationMemberCapacity,
   PlanningPokerVote,
 } from "./aha-types";
@@ -80,6 +81,13 @@ async function ahaGraphQL<T>(
     return stale.data;
   }
 
+  const data = await postGraphQL<T>(query, variables);
+  setInCache(cacheKey, data, cacheTtl);
+  return data;
+}
+
+/** Uncached GraphQL request; mutations go through here directly. */
+async function postGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
   await rateLimitedFetch();
 
   const response = await fetch(getGraphQLUrl(), {
@@ -104,7 +112,6 @@ async function ahaGraphQL<T>(
     throw new Error("Aha GraphQL returned no data");
   }
 
-  setInCache(cacheKey, json.data, cacheTtl);
   return json.data;
 }
 
@@ -625,18 +632,42 @@ interface GqlIterationHeader {
   originalEstimate: { value: number | null } | null;
 }
 
+interface GqlWorkflowStatus {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  internalMeaning: string | null;
+}
+
 interface GqlIterationRecord {
   id: string;
   referenceNum: string;
   name: string;
   originalEstimate: { value: number; units: string } | null;
-  workflowStatus: { id: string; name: string; color: number; position: number; internalMeaning: string | null } | null;
+  workflowStatus: GqlWorkflowStatus | null;
+  teamWorkflowStatus: GqlWorkflowStatus | null;
+  workflowKind: { id: string; name: string } | null;
   assignedToUser: { id: string; name: string; email: string } | null;
   tags: Array<{ name: string }> | null;
   createdAt: string;
 }
 
+// Fields for a feature in a sprint; shared by the sprint query and updateFeature's response.
+const ITERATION_FEATURE_FIELDS = `
+  id referenceNum name
+  originalEstimate { value units }
+  workflowStatus { id name color position internalMeaning }
+  teamWorkflowStatus { id name color position internalMeaning }
+  workflowKind { id name }
+  assignedToUser { id name email }
+  tags { name }
+  createdAt
+`;
+
 interface GqlIterationDetail extends GqlIterationHeader {
+  // The team's feature workflow: the columns of its sprint board
+  project: { featureWorkflow: { workflowStatuses: GqlWorkflowStatus[] } };
   // Non-feature records (e.g. requirements) come back as empty objects
   records: Array<GqlIterationRecord | Record<string, never>>;
   teamMembers: Array<{
@@ -661,22 +692,28 @@ function mapGqlIteration(gql: GqlIterationHeader): AhaIteration {
 
 import { getConfigSync } from "./config";
 
+function mapGqlStatus(ws: GqlWorkflowStatus, completeMeanings: Set<string>): AhaWorkflowStatus {
+  return {
+    id: ws.id,
+    name: ws.name,
+    color: `#${ws.color.toString(16).padStart(6, "0")}`,
+    position: ws.position,
+    complete: completeMeanings.has(ws.internalMeaning ?? ""),
+    internal_meaning: ws.internalMeaning,
+  };
+}
+
 function mapGqlFeature(rec: GqlIterationRecord, completeMeanings: Set<string>): AhaFeature {
-  const ws = rec.workflowStatus;
   return {
     id: rec.id,
     reference_num: rec.referenceNum,
     name: rec.name,
     original_estimate: rec.originalEstimate?.value ?? null,
-    workflow_status: ws
-      ? {
-          id: ws.id,
-          name: ws.name,
-          color: `#${ws.color.toString(16).padStart(6, "0")}`,
-          position: ws.position,
-          complete: completeMeanings.has(ws.internalMeaning ?? ""),
-        }
+    workflow_status: rec.workflowStatus ? mapGqlStatus(rec.workflowStatus, completeMeanings) : undefined,
+    team_workflow_status: rec.teamWorkflowStatus
+      ? mapGqlStatus(rec.teamWorkflowStatus, completeMeanings)
       : undefined,
+    workflow_kind: rec.workflowKind ?? undefined,
     assigned_to_user: rec.assignedToUser ?? null,
     tags: rec.tags?.map((t) => t.name) ?? undefined,
     position: 0,
@@ -724,6 +761,8 @@ export interface IterationDetail {
   iteration: AhaIteration;
   features: AhaFeature[];
   teamCapacity: IterationMemberCapacity[];
+  /** The team workflow's statuses in board order. */
+  workflowStatuses: AhaWorkflowStatus[];
 }
 
 /**
@@ -735,16 +774,8 @@ export async function getIterationDetail(referenceNum: string): Promise<Iteratio
     `query($id: ID!) {
       iteration(id: $id) {
         ${ITERATION_HEADER_FIELDS}
-        records {
-          ... on Feature {
-            id referenceNum name
-            originalEstimate { value units }
-            workflowStatus { id name color position internalMeaning }
-            assignedToUser { id name email }
-            tags { name }
-            createdAt
-          }
-        }
+        project { featureWorkflow { workflowStatuses { id name color position internalMeaning } } }
+        records { ... on Feature { ${ITERATION_FEATURE_FIELDS} } }
         teamMembers { storyPoints hasNonWorkingDays user { id name } }
       }
     }`,
@@ -771,11 +802,62 @@ export async function getIterationDetail(referenceNum: string): Promise<Iteratio
       : []
   );
 
+  const workflowStatuses = gql.project.featureWorkflow.workflowStatuses
+    .map((ws) => mapGqlStatus(ws, completeMeanings))
+    .sort((a, b) => a.position - b.position);
+
   return {
     iteration: { ...mapGqlIteration(gql), feature_count: features.length },
     features,
     teamCapacity,
+    workflowStatuses,
   };
+}
+
+export interface FeatureChanges {
+  name?: string;
+  /** HTML, as Aha stores it. */
+  description?: string;
+  teamWorkflowStatusId?: string;
+  assignedToUserId?: string;
+}
+
+/** Edits a feature in one GraphQL mutation and returns it as the sprint query would. */
+export async function updateFeature(featureId: string, changes: FeatureChanges): Promise<AhaFeature> {
+  const attributes: Record<string, unknown> = {};
+  if (changes.name !== undefined) attributes.name = changes.name;
+  if (changes.description !== undefined) attributes.description = changes.description;
+  if (changes.teamWorkflowStatusId !== undefined) {
+    attributes.teamWorkflowStatus = { id: changes.teamWorkflowStatusId };
+  }
+  if (changes.assignedToUserId !== undefined) attributes.assignedToUser = { id: changes.assignedToUserId };
+
+  const data = await postGraphQL<{
+    updateFeature: {
+      feature: GqlIterationRecord | null;
+      errors: { attributes: Array<{ name: string; fullMessages: string[] }> };
+    };
+  }>(
+    `mutation($id: ID!, $attributes: FeatureAttributes!) {
+      updateFeature(id: $id, attributes: $attributes) {
+        feature { ${ITERATION_FEATURE_FIELDS} }
+        errors { attributes { name fullMessages } }
+      }
+    }`,
+    { id: featureId, attributes }
+  );
+
+  const { feature, errors } = data.updateFeature;
+  const messages = errors.attributes.flatMap((a) => a.fullMessages);
+  if (messages.length > 0 || !feature) {
+    throw new Error(messages.join("; ") || "Aha did not return the updated feature");
+  }
+
+  // Every cached sprint query may hold this feature, as may the REST detail.
+  invalidateCache("iteration(id: $id)");
+  invalidateCache(`/features/${featureId}`);
+
+  return mapGqlFeature(feature, new Set(getConfigSync().workflow.completeMeanings));
 }
 
 export async function getIteration(referenceNum: string): Promise<AhaIteration | undefined> {

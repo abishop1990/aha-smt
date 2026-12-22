@@ -19,6 +19,7 @@ import {
   listFeaturesForEpic,
   listPlanningPokerVotes,
   getIterationDetail,
+  updateFeature,
 } from "@/lib/aha-client";
 import type { AhaFeature, AhaUser, AhaRelease, AhaTeam, AhaProduct } from "@/lib/aha-types";
 
@@ -1058,13 +1059,19 @@ describe("aha-client", () => {
       name: "Feature 1",
       originalEstimate: null,
       workflowStatus: null,
+      teamWorkflowStatus: null,
+      workflowKind: null,
       assignedToUser: null,
       tags: null,
       createdAt: "2024-01-01T00:00:00Z",
       ...overrides,
     });
 
-    const iterationResponse = (records: unknown[], teamMembers: unknown[] = []) => ({
+    const iterationResponse = (
+      records: unknown[],
+      teamMembers: unknown[] = [],
+      workflowStatuses: unknown[] = []
+    ) => ({
       ok: true,
       json: async () => ({
         data: {
@@ -1077,6 +1084,7 @@ describe("aha-client", () => {
             endDate: "2024-01-19",
             capacity: { value: 40, units: "points" },
             originalEstimate: { value: 13 },
+            project: { featureWorkflow: { workflowStatuses } },
             records,
             teamMembers,
           },
@@ -1171,6 +1179,81 @@ describe("aha-client", () => {
       const result = await listFeaturesInIteration("SPRINT-1", { unestimatedOnly: true });
 
       expect(result.map((f) => f.id)).toEqual(["feat-1"]);
+    });
+
+    it("returns the team workflow's statuses in board order and each card's team status", async () => {
+      const inReview = { id: "ws-3", name: "In Code Review", color: 16711680, position: 3, internalMeaning: "IN_PROGRESS" };
+      const todo = { id: "ws-1", name: "To Do", color: 0, position: 1, internalMeaning: "NOT_STARTED" };
+      mockFetch.mockResolvedValue(
+        iterationResponse(
+          [featureRecord({ teamWorkflowStatus: inReview, workflowKind: { id: "k1", name: "Bug" } })],
+          [],
+          [inReview, todo]
+        )
+      );
+
+      const result = await getIterationDetail("SPRINT-1");
+
+      expect(result?.workflowStatuses.map((s) => s.name)).toEqual(["To Do", "In Code Review"]);
+      expect(result?.workflowStatuses[1]).toMatchObject({ color: "#ff0000", internal_meaning: "IN_PROGRESS" });
+      expect(result?.features[0].team_workflow_status?.id).toBe("ws-3");
+      expect(result?.features[0].workflow_kind?.name).toBe("Bug");
+    });
+  });
+
+  describe("updateFeature", () => {
+    const saved = {
+      id: "feat-1",
+      referenceNum: "FEAT-1",
+      name: "Renamed",
+      originalEstimate: null,
+      workflowStatus: null,
+      teamWorkflowStatus: { id: "ws-2", name: "In Progress", color: 0, position: 2, internalMeaning: "IN_PROGRESS" },
+      workflowKind: null,
+      assignedToUser: { id: "u1", name: "Alice", email: "a@test.com" },
+      tags: null,
+      createdAt: "2024-01-01T00:00:00Z",
+    };
+    const payload = (feature: unknown, attributes: unknown[] = []) => ({
+      ok: true,
+      json: async () => ({ data: { updateFeature: { feature, errors: { attributes } } } }),
+    });
+
+    it("sends only the given fields as one mutation and returns the mapped feature", async () => {
+      mockFetch.mockResolvedValue(payload(saved));
+
+      const result = await updateFeature("feat-1", {
+        name: "Renamed",
+        teamWorkflowStatusId: "ws-2",
+        assignedToUserId: "u1",
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(body.query).toContain("updateFeature(id: $id, attributes: $attributes)");
+      expect(body.variables).toEqual({
+        id: "feat-1",
+        attributes: { name: "Renamed", teamWorkflowStatus: { id: "ws-2" }, assignedToUser: { id: "u1" } },
+      });
+      expect(result).toMatchObject({ id: "feat-1", name: "Renamed", team_workflow_status: { id: "ws-2" } });
+    });
+
+    it("drops cached sprints and the feature's cached detail after saving", async () => {
+      const { invalidateCache } = await import("@/lib/aha-cache");
+      mockFetch.mockResolvedValue(payload(saved));
+
+      await updateFeature("feat-1", { description: "<p>new</p>" });
+
+      expect(invalidateCache).toHaveBeenCalledWith("iteration(id: $id)");
+      expect(invalidateCache).toHaveBeenCalledWith("/features/feat-1");
+    });
+
+    it("throws Aha's validation messages instead of returning a feature", async () => {
+      const { invalidateCache } = await import("@/lib/aha-cache");
+      mockFetch.mockResolvedValue(payload(null, [{ name: "name", fullMessages: ["Name can't be blank"] }]));
+
+      await expect(updateFeature("feat-1", { name: " " })).rejects.toThrow("Name can't be blank");
+      expect(invalidateCache).not.toHaveBeenCalledWith("iteration(id: $id)");
     });
   });
 
